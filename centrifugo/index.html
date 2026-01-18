@@ -1,0 +1,109 @@
+<html>
+
+<head>
+  <title>Centrifugo quick start</title>
+</head>
+
+<body>
+  <div style="max-width:720px;margin:24px auto;font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+    <h2 style="margin-top:0">Centrifugo + Redis Streams Chat</h2>
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <input id="name" placeholder="Your name" value="user123" style="flex:0 0 160px;padding:8px" />
+      <button id="connectBtn" style="padding:8px 12px">Connect</button>
+      <span id="status" style="align-self:center;color:#666">disconnected</span>
+    </div>
+    <div id="chatbox" style="border:1px solid #ddd;border-radius:8px;height:360px;overflow:auto;padding:12px;background:#fafafa"></div>
+    <form id="form" style="display:flex;gap:8px;margin-top:12px">
+      <input id="message" placeholder="Type a message..." autocomplete="off" style="flex:1;padding:10px" />
+      <button type="submit" style="padding:10px 14px">Send</button>
+    </form>
+  </div>
+
+  <script src="https://unpkg.com/centrifuge@5.4.0/dist/centrifuge.js"></script>
+  <script type="text/javascript">
+    const chatbox = document.getElementById('chatbox');
+    const form = document.getElementById('form');
+    const input = document.getElementById('message');
+    const nameInput = document.getElementById('name');
+    const statusEl = document.getElementById('status');
+    const connectBtn = document.getElementById('connectBtn');
+
+    const CHANNEL = 'channel';
+    let centrifuge = null;
+    let sub = null;
+
+    function appendMessage(user, text, ts) {
+      const el = document.createElement('div');
+      const time = ts ? new Date(ts).toLocaleTimeString() : new Date().toLocaleTimeString();
+      el.innerHTML = `<div style="margin:6px 0"><span style="color:#888">[${time}]</span> <b>${user}</b>: ${text}</div>`;
+      chatbox.appendChild(el);
+      chatbox.scrollTop = chatbox.scrollHeight;
+    }
+
+    async function getJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+
+    async function connect() {
+      const user = nameInput.value || 'user123';
+      statusEl.textContent = 'connecting...';
+
+      try {
+        const { token } = await getJSON(`http://localhost:3000/auth/connect?user=${encodeURIComponent(user)}`);
+        centrifuge = new Centrifuge("ws://localhost:8000/connection/websocket", { token });
+        centrifuge
+          .on('connecting', (ctx) => { statusEl.textContent = `connecting (${ctx.code})`; })
+          .on('connected', async () => {
+            statusEl.textContent = 'connected';
+            // Fetch subscribe token once and subscribe
+            const st = await getJSON(`http://localhost:3000/auth/subscribe?user=${encodeURIComponent(user)}&channel=${encodeURIComponent(CHANNEL)}`);
+            sub = centrifuge.newSubscription(CHANNEL, { token: st.token });
+            sub
+              .on('publication', (ctx) => {
+                const d = ctx.data || {};
+                appendMessage(d.user || 'anon', d.text || JSON.stringify(d), d.ts ? d.ts * 1000 : Date.now());
+              })
+              .on('subscribed', () => console.log('subscribed'))
+              .on('error', (e) => console.error('sub error', e))
+              .subscribe();
+          })
+          .on('disconnected', (ctx) => { statusEl.textContent = `disconnected (${ctx.code})`; })
+          .connect();
+      } catch (e) {
+        console.error(e);
+        statusEl.textContent = 'error';
+      }
+    }
+
+    connectBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      // Disconnect existing connections
+      if (centrifuge) {
+        try { centrifuge.disconnect(); } catch (_) {}
+        centrifuge = null;
+      }
+      connect();
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = (input.value || '').trim();
+      if (!text) return;
+      const user = nameInput.value || 'user123';
+
+      try {
+        // Send via Centrifugo (which now also stores in Redis streams)
+        const payload = { channel: CHANNEL, data: { user, text, ts: Math.floor(Date.now()/1000) } };
+        await fetch('http://localhost:3000/api/publish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        input.value = '';
+      } catch (e) {
+        console.error('publish failed', e);
+        alert('Failed to send message: ' + e.message);
+      }
+    });
+  </script>
+</body>
+
+</html>
